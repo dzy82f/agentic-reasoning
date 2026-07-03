@@ -101,6 +101,36 @@ class ChatGPTAdapter:
                 "Could not extract text from OpenAI response. "
                 "Inspect the raw response object for SDK/API changes."
             ) from exc
+            
+    def complete(self, prompt: str) -> str:
+        """
+        Return a plain model response without Tychevia runtime instructions.
+
+        Use this for non-runtime generation such as perceptual seeding.
+        """
+
+        caps = MODEL_CAPABILITIES.get(self.model, {"supports_temperature": False})
+
+        kwargs = {
+            "model": self.model,
+            "input": prompt,
+        }
+
+        if caps.get("supports_temperature"):
+            kwargs["temperature"] = self.temperature
+
+        response = self.client.responses.create(**kwargs)
+
+        text = getattr(response, "output_text", None)
+        if text:
+            return text.strip()
+
+        try:
+            return response.output[0].content[0].text.strip()
+        except Exception as exc:
+            raise RuntimeError(
+                "Could not extract text from OpenAI response."
+            ) from exc        
 
     def _instructions_for_projection(self, projection) -> str:
         if projection.current_speaker:

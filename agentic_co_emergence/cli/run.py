@@ -4,30 +4,28 @@ python -m agentic_co_emergence.cli.run
 Practical command-line runner for Agentic Co-Emergence v0.1.
 
 Usage:
-    python python -m agentic_co_emergence.cli.run "What should ethical governance look like?"
+    python -m agentic_co_emergence.cli.run "What should ethical governance look like?"
 
 Optional:
-    python python -m agentic_co_emergence.cli.run "Question here" --session my-session
-    python python -m agentic_co_emergence.cli.run "Question here" --reset-memory
-    python python -m agentic_co_emergence.cli.run "Question here" --max-steps 40
-
-This script assumes it sits in the same folder as runtime_controller.py.
+    python -m agentic_co_emergence.cli.run "Question here" --session my-session
+    python -m agentic_co_emergence.cli.run "Question here" --reset-memory
+    python -m agentic_co_emergence.cli.run "Question here" --max-steps 40
+    python -m agentic_co_emergence.cli.run --perspective-pack path/to/perspective_pack.json
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 from datetime import datetime
 from pathlib import Path
 
 from agentic_co_emergence.core.runtime_controller import RuntimeController
+from agentic_co_emergence.inputs import load_perspective_pack
 
 
 def safe_session_id(question: str) -> str:
-    """
-    Create a readable session id from the question plus timestamp.
-    """
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", question.lower()).strip("-")
     slug = slug[:60] or "tychevia-session"
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -35,9 +33,6 @@ def safe_session_id(question: str) -> str:
 
 
 def write_report(session_id: str, final_result, output_dir: Path) -> Path:
-    """
-    Write a simple markdown report from the final runtime projections.
-    """
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{session_id}_report.md"
 
@@ -46,7 +41,7 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
     semantic = final_result.semantic_projection
 
     lines = []
-    lines.append(f"# Agentic Co-Emergence Runtime Report")
+    lines.append("# Agentic Co-Emergence Runtime Report")
     lines.append("")
     lines.append(f"**Session:** `{session_id}`")
     lines.append(f"**Final state:** `{p['state']}`")
@@ -54,14 +49,17 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
     lines.append("")
     lines.append("## Issue")
     lines.append("")
+
     issue = p.get("issue", {})
     lines.append(issue.get("framed_question") or issue.get("raw_user_question") or "")
     lines.append("")
+
     lines.append("## Organisational Memory")
     lines.append("")
     lines.append(f"- Memory objects: {len(memory.get('objects', {}))}")
     lines.append(f"- Indexed sessions: {len(memory.get('indexed_sessions', []))}")
     lines.append("")
+
     lines.append("## Top Memory Objects")
     lines.append("")
 
@@ -89,21 +87,50 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
         lines.append("")
         clusters = list(semantic["clusters"].values())
         clusters.sort(key=lambda c: c.get("size", 0), reverse=True)
+
         for cluster in clusters:
             lines.append(f"- **{cluster.get('concept')}** — size {cluster.get('size')}")
+
         lines.append("")
 
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
 
+def build_issue_from_perspective_pack(pack_input) -> str:
+    lines = []
+    lines.append(pack_input.question)
+    lines.append("")
+    lines.append("The following independent initial perspectives have already been captured.")
+    lines.append("Treat these as the starting positions for discussion.")
+    lines.append("Do not ask the personas for their initial views again.")
+    lines.append("")
+    lines.append("## Initial Perspectives")
+    lines.append("")
+
+    for seed in pack_input.seeds:
+        lines.append(f"### {seed.speaker}")
+        lines.append("")
+        lines.append(seed.opening_position.strip())
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run a Agentic Co-Emergence v0.1 session from a single question."
+        description="Run an Agentic Co-Emergence v0.1 session from a question or Perspective Pack."
     )
+
     parser.add_argument(
         "question",
+        nargs="?",
         help="The issue or question for Tychevia to discuss.",
+    )
+    parser.add_argument(
+        "--perspective-pack",
+        default=None,
+        help="Path to a Perspective Pack JSON file produced by agentic_perspective_capture.",
     )
     parser.add_argument(
         "--session",
@@ -134,10 +161,21 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    session_id = args.session or safe_session_id(args.question)
+    if args.perspective_pack:
+        pack_input = load_perspective_pack(args.perspective_pack)
+        issue_text = build_issue_from_perspective_pack(pack_input)
+        display_question = pack_input.question
+        session_basis = pack_input.question_id
+    else:
+        if not args.question:
+            parser.error("question is required unless --perspective-pack is provided")
 
-    # ChatGPTAdapter requires OPENAI_API_KEY.
-    import os
+        issue_text = args.question
+        display_question = args.question
+        session_basis = args.question
+
+    session_id = args.session or safe_session_id(session_basis)
+
     if not os.getenv("OPENAI_API_KEY"):
         print()
         print("OPENAI_API_KEY is not set.")
@@ -158,14 +196,19 @@ def main() -> int:
     print("Agentic Co-Emergence v0.1")
     print("=" * 72)
     print(f"Session: {session_id}")
-    print(f"Issue: {args.question}")
+    print(f"Issue: {display_question}")
+
+    if args.perspective_pack:
+        print(f"Perspective Pack: {args.perspective_pack}")
+        print(f"Initial positions: {len(pack_input.seeds)}")
+
     print("=" * 72)
 
     final_result = None
 
     for step in range(1, args.max_steps + 1):
         if step == 1:
-            result = controller.run_next_step(args.question)
+            result = controller.run_next_step(issue_text)
         else:
             result = controller.run_next_step()
 
@@ -187,6 +230,7 @@ def main() -> int:
                 f"MEMORY: {len(mp['objects'])} objects | "
                 f"SEMANTIC: {len(sp['nodes'])} nodes, {len(sp['edges'])} edges"
             )
+
             if result.output:
                 print()
                 print(result.output)

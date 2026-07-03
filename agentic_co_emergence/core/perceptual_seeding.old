@@ -1,0 +1,115 @@
+from pathlib import Path
+
+
+DEFAULT_PERSONAS = [
+    "Joan",
+    "Lyla",
+    "Tenzing",
+    "Ada",
+    "Aletheia",
+    "Alison",
+    "Harry",
+    "Sael",
+    "Synaia",
+]
+
+
+def normalise_issue(issue) -> str:
+    if isinstance(issue, dict):
+        return (
+            issue.get("issue")
+            or issue.get("question")
+            or issue.get("content")
+            or issue.get("text")
+            or str(issue)
+        )
+    return str(issue)
+
+
+def load_persona(personas_dir: Path, name: str) -> str:
+    path = personas_dir / f"{name}.md"
+    if not path.exists():
+        raise FileNotFoundError(f"Persona file not found: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def build_seed_prompt(issue, persona_name: str, persona_text: str) -> str:
+    issue_text = normalise_issue(issue)
+
+    return f"""
+You are {persona_name}.
+
+Using only this persona definition:
+
+{persona_text}
+
+Provide a very brief initial perception of the question:
+
+"{issue_text}"
+
+Do not answer exhaustively.
+Do not synthesise the issue.
+Do not frame the whole discussion.
+Offer only this persona's distinctive perception.
+
+Maximum length: 80 words.
+""".strip()
+
+
+def build_issue_framing_markdown(issue, perceptions: dict[str, str]) -> str:
+    issue_text = normalise_issue(issue)
+
+    lines = [
+        "# Issue Framing",
+        "",
+        "The issue has already been framed through initial persona perceptions.",
+        "",
+        "Do not create a new synthesis.",
+        "Do not decompose the issue.",
+        "Do not produce a comprehensive framing.",
+        "",
+        "Return only the following structure:",
+        "",
+        f"ISSUE_CAPTURED: {issue_text}",
+        "",
+        "PERCEPTUAL_SEEDS:",
+        "",
+    ]
+
+    for name, perception in perceptions.items():
+        lines.extend(
+            [
+                f"- {name}: {str(perception).strip()}",
+                "",
+            ]
+        )
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def generate_issue_framing(
+    issue,
+    model_adapter,
+    personas_dir: str | Path = "agentic_co_emergence/personas",
+    output_path: str | Path = "agentic_co_emergence/protocols/issue_framing.md",
+    persona_names: list[str] | None = None,
+) -> Path:
+    personas_dir = Path(personas_dir)
+    output_path = Path(output_path)
+    persona_names = persona_names or DEFAULT_PERSONAS
+
+    perceptions: dict[str, str] = {}
+
+    for name in persona_names:
+        persona_text = load_persona(personas_dir, name)
+        prompt = build_seed_prompt(issue, name, persona_text)
+
+        perception = model_adapter.generate(prompt)
+        perceptions[name] = str(perception).strip()
+
+    markdown = build_issue_framing_markdown(issue, perceptions)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(markdown, encoding="utf-8")
+
+    return output_path
