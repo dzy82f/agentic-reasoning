@@ -51,7 +51,7 @@ DISCUSSION OUTPUT RULES
   AGREEMENT:
   UNCERTAINTY:
 - End with exactly:
-  HANDOFF: <agent name>
+  NEXT SPEAKER: <agent name>
 """
         elif projection.state == RuntimeState.ISSUE_FRAMING:
             base += "\nISSUE FRAMING OUTPUT RULES\n- Frame the issue clearly.\n- Identify tensions, constraints and what success would look like.\n"

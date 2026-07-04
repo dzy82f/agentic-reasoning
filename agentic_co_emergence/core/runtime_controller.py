@@ -15,7 +15,12 @@ from agentic_co_emergence.projections.knowledge_projection import KnowledgeProje
 from agentic_co_emergence.engines.memory_engine import MemoryEngine
 from agentic_co_emergence.projections.memory_projection import MemoryProjector
 from agentic_co_emergence.core.model_adapter import ChatGPTAdapter
-from agentic_co_emergence.models.models import RuntimeResult, TelemetryEvent, TelemetryEventType
+from agentic_co_emergence.models.models import (
+    ProposedModelEvent,
+    RuntimeResult,
+    TelemetryEvent,
+    TelemetryEventType,
+)
 from agentic_co_emergence.core.policy_loader import PolicyLoader
 from agentic_co_emergence.core.prompt_builder import PromptBuilder
 from agentic_co_emergence.core.prompt_compiler import PromptCompiler
@@ -90,6 +95,58 @@ class RuntimeController:
         self.knowledge_engine = KnowledgeEngine()
         self.memory_engine = MemoryEngine()
         self.semantic_engine = SemanticGraphEngine()
+
+    def start_from_perspective_pack(self, pack_input):
+        """
+        Seed the runtime from an already completed Perspective Pack.
+
+        This deliberately advances the governance state to DISCUSSION before
+        the CLI loop begins, so ISSUE_CAPTURE and ISSUE_FRAMING are not shown
+        as visible runtime steps.
+
+        The internal transition engine is still used, so the existing state
+        projection logic remains intact.
+        """
+        issue_text = self._build_issue_from_perspective_pack(pack_input)
+
+        p = self._project()
+
+        user_events = self.transition_engine.events_for_user_input(p, issue_text)
+        self.governance_store.append_many(user_events)
+
+        p = self._project()
+
+        capture_event = ProposedModelEvent(
+            None,
+            self._build_capture_acknowledgement(pack_input),
+            None,
+            False,
+            False,
+            self._build_capture_acknowledgement(pack_input),
+        )
+
+        capture_events = self.transition_engine.events_for_accepted_output(
+            p,
+            capture_event,
+        )
+        self.governance_store.append_many(capture_events)
+
+        p = self._project()
+
+        framing_event = ProposedModelEvent(
+            None,
+            self._build_perspective_pack_framing(pack_input),
+            None,
+            False,
+            False,
+            self._build_perspective_pack_framing(pack_input),
+        )
+
+        framing_events = self.transition_engine.events_for_accepted_output(
+            p,
+            framing_event,
+        )
+        self.governance_store.append_many(framing_events)
 
     def run_next_step(self, user_input=None):
         ge = []
@@ -247,6 +304,58 @@ class RuntimeController:
         self.telemetry_store.append_many(te)
 
         return self._result("accepted", raw, None, ge, re, ke, me, se, te)
+
+    def _build_issue_from_perspective_pack(self, pack_input) -> str:
+        lines = []
+        lines.append(pack_input.question)
+        lines.append("")
+        lines.append("The following independent initial perspectives have already been captured.")
+        lines.append("Treat these as existing opening positions.")
+        lines.append("Do not ask personas to generate initial views again.")
+        lines.append("Round 1 should respond to these existing positions.")
+        lines.append("")
+        lines.append("## Existing Opening Positions")
+        lines.append("")
+
+        for seed in pack_input.seeds:
+            lines.append(f"### {seed.speaker}")
+            lines.append("")
+            lines.append(seed.opening_position.strip())
+            lines.append("")
+
+        return "\n".join(lines).strip()
+
+    def _build_capture_acknowledgement(self, pack_input) -> str:
+        speakers = ", ".join(seed.speaker for seed in pack_input.seeds)
+
+        return (
+            "ISSUE_CAPTURED: "
+            f"{pack_input.question}\n\n"
+            "Perspective Pack loaded.\n\n"
+            f"Existing opening positions are available for: {speakers}.\n\n"
+            "Perspective Capture is complete. "
+            "Proceed directly to discussion using these opening positions."
+        )
+
+    def _build_perspective_pack_framing(self, pack_input) -> str:
+        lines = []
+        lines.append("ISSUE_FRAMED:")
+        lines.append(pack_input.question)
+        lines.append("")
+        lines.append("Discussion begins from the Perspective Pack.")
+        lines.append("")
+        lines.append("The personas have already given their independent opening positions.")
+        lines.append("They must not restate or regenerate those opening positions.")
+        lines.append("Each discussion turn should respond to, challenge, extend, or revise the existing positions.")
+        lines.append("")
+        lines.append("Existing opening positions:")
+        lines.append("")
+
+        for seed in pack_input.seeds:
+            lines.append(f"{seed.speaker}: {seed.opening_position.strip()}")
+            lines.append("")
+
+        return "\n".join(lines).strip()
 
     def _current_issue(self, projection):
         data = projection.to_dict()

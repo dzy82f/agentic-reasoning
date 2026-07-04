@@ -12,7 +12,7 @@ class ADSNValidator:
 
     def validate_handoff(self, current_speaker, proposed_handoff, active_agents, previous_speaker=None):
         if not proposed_handoff:
-            return False, "Required HANDOFF target missing."
+            return False, "Required NEXT SPEAKER target missing."
 
         if proposed_handoff not in active_agents:
             return False, f"Invalid handoff target: {proposed_handoff}"

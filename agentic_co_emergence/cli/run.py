@@ -2,15 +2,6 @@
 python -m agentic_co_emergence.cli.run
 
 Practical command-line runner for Agentic Co-Emergence v0.1.
-
-Usage:
-    python -m agentic_co_emergence.cli.run "What should ethical governance look like?"
-
-Optional:
-    python -m agentic_co_emergence.cli.run "Question here" --session my-session
-    python -m agentic_co_emergence.cli.run "Question here" --reset-memory
-    python -m agentic_co_emergence.cli.run "Question here" --max-steps 40
-    python -m agentic_co_emergence.cli.run --perspective-pack path/to/perspective_pack.json
 """
 
 from __future__ import annotations
@@ -18,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +24,32 @@ def safe_session_id(question: str) -> str:
     return f"{slug}-{timestamp}"
 
 
+def display_speaker(result, projection) -> str | None:
+    for event in getattr(result, "governance_events", []) or []:
+        if event.get("event_type") == "AGENT_TURN_ACCEPTED":
+            speaker = event.get("payload", {}).get("speaker")
+            if speaker:
+                return speaker
+
+    return projection.get("current_speaker")
+
+
+def clean_output(output: str | None) -> str:
+    if not output:
+        return ""
+
+    text = output.strip()
+
+    text = re.sub(
+        r"^\s*[A-Za-z][A-Za-z0-9_-]*\s*:\s*(Round\s+\d+\s+is\s+complete\.?)\s*$",
+        r"\1",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    return text
+
+
 def write_report(session_id: str, final_result, output_dir: Path) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{session_id}_report.md"
@@ -40,28 +58,30 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
     memory = final_result.memory_projection
     semantic = final_result.semantic_projection
 
-    lines = []
-    lines.append("# Agentic Co-Emergence Runtime Report")
-    lines.append("")
-    lines.append(f"**Session:** `{session_id}`")
-    lines.append(f"**Final state:** `{p['state']}`")
-    lines.append(f"**Completed rounds:** {p['completed_rounds']}")
-    lines.append("")
-    lines.append("## Issue")
-    lines.append("")
+    lines = [
+        "# Agentic Co-Emergence Runtime Report",
+        "",
+        f"**Session:** `{session_id}`",
+        f"**Final state:** `{p['state']}`",
+        f"**Completed rounds:** {p['completed_rounds']}",
+        "",
+        "## Issue",
+        "",
+    ]
 
     issue = p.get("issue", {})
     lines.append(issue.get("framed_question") or issue.get("raw_user_question") or "")
     lines.append("")
 
-    lines.append("## Organisational Memory")
-    lines.append("")
-    lines.append(f"- Memory objects: {len(memory.get('objects', {}))}")
-    lines.append(f"- Indexed sessions: {len(memory.get('indexed_sessions', []))}")
-    lines.append("")
-
-    lines.append("## Top Memory Objects")
-    lines.append("")
+    lines.extend([
+        "## Organisational Memory",
+        "",
+        f"- Memory objects: {len(memory.get('objects', {}))}",
+        f"- Indexed sessions: {len(memory.get('indexed_sessions', []))}",
+        "",
+        "## Top Memory Objects",
+        "",
+    ])
 
     objects = list(memory.get("objects", {}).values())
     objects.sort(key=lambda obj: obj.get("confidence", 0), reverse=True)
@@ -75,12 +95,14 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
         lines.append(f"  - {obj.get('text')}")
         lines.append("")
 
-    lines.append("## Semantic Graph")
-    lines.append("")
-    lines.append(f"- Nodes: {len(semantic.get('nodes', {}))}")
-    lines.append(f"- Edges: {len(semantic.get('edges', {}))}")
-    lines.append(f"- Clusters: {len(semantic.get('clusters', {}))}")
-    lines.append("")
+    lines.extend([
+        "## Semantic Graph",
+        "",
+        f"- Nodes: {len(semantic.get('nodes', {}))}",
+        f"- Edges: {len(semantic.get('edges', {}))}",
+        f"- Clusters: {len(semantic.get('clusters', {}))}",
+        "",
+    ])
 
     if semantic.get("clusters"):
         lines.append("### Clusters")
@@ -98,15 +120,16 @@ def write_report(session_id: str, final_result, output_dir: Path) -> Path:
 
 
 def build_issue_from_perspective_pack(pack_input) -> str:
-    lines = []
-    lines.append(pack_input.question)
-    lines.append("")
-    lines.append("The following independent initial perspectives have already been captured.")
-    lines.append("Treat these as the starting positions for discussion.")
-    lines.append("Do not ask the personas for their initial views again.")
-    lines.append("")
-    lines.append("## Initial Perspectives")
-    lines.append("")
+    lines = [
+        pack_input.question,
+        "",
+        "The following independent initial perspectives have already been captured.",
+        "Treat these as the starting positions for discussion.",
+        "Do not ask the personas for their initial views again.",
+        "",
+        "## Initial Perspectives",
+        "",
+    ]
 
     for seed in pack_input.seeds:
         lines.append(f"### {seed.speaker}")
@@ -118,48 +141,23 @@ def build_issue_from_perspective_pack(pack_input) -> str:
 
 
 def main() -> int:
+    print("Starting Agentic Co-Emergence CLI...")
+
     parser = argparse.ArgumentParser(
         description="Run an Agentic Co-Emergence v0.1 session from a question or Perspective Pack."
     )
 
-    parser.add_argument(
-        "question",
-        nargs="?",
-        help="The issue or question for Tychevia to discuss.",
-    )
-    parser.add_argument(
-        "--perspective-pack",
-        default=None,
-        help="Path to a Perspective Pack JSON file produced by agentic_perspective_capture.",
-    )
-    parser.add_argument(
-        "--session",
-        default=None,
-        help="Optional session id. If omitted, one is created automatically.",
-    )
-    parser.add_argument(
-        "--max-steps",
-        type=int,
-        default=40,
-        help="Maximum number of runtime steps before stopping.",
-    )
-    parser.add_argument(
-        "--reset-memory",
-        action="store_true",
-        help="Reset organisational memory before running. Use with care.",
-    )
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="Reduce console output.",
-    )
-    parser.add_argument(
-        "--no-report",
-        action="store_true",
-        help="Do not write a markdown report.",
-    )
+    parser.add_argument("question", nargs="?")
+    parser.add_argument("--perspective-pack", default=None)
+    parser.add_argument("--session", default=None)
+    parser.add_argument("--max-steps", type=int, default=40)
+    parser.add_argument("--reset-memory", action="store_true")
+    parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--no-report", action="store_true")
 
     args = parser.parse_args()
+
+    pack_input = None
 
     if args.perspective_pack:
         pack_input = load_perspective_pack(args.perspective_pack)
@@ -192,13 +190,16 @@ def main() -> int:
     if args.reset_memory:
         controller.reset_memory()
 
+    if pack_input is not None:
+        controller.start_from_perspective_pack(pack_input)
+
     print()
     print("Agentic Co-Emergence v0.1")
     print("=" * 72)
     print(f"Session: {session_id}")
     print(f"Issue: {display_question}")
 
-    if args.perspective_pack:
+    if pack_input is not None:
         print(f"Perspective Pack: {args.perspective_pack}")
         print(f"Initial positions: {len(pack_input.seeds)}")
 
@@ -207,7 +208,7 @@ def main() -> int:
     final_result = None
 
     for step in range(1, args.max_steps + 1):
-        if step == 1:
+        if step == 1 and pack_input is None:
             result = controller.run_next_step(issue_text)
         else:
             result = controller.run_next_step()
@@ -224,16 +225,18 @@ def main() -> int:
             print(f"STEP {step}: {result.status}")
             print(f"STATE: {p['state']}")
             print(f"ROUND: {p['current_round']} | COMPLETED: {p['completed_rounds']}")
-            print(f"NEXT SPEAKER: {p['current_speaker']}")
+            print(f"SPEAKER: {display_speaker(result, p)}")
             print(
                 f"KNOWLEDGE: {len(kp['objects'])} objects | "
                 f"MEMORY: {len(mp['objects'])} objects | "
                 f"SEMANTIC: {len(sp['nodes'])} nodes, {len(sp['edges'])} edges"
             )
 
-            if result.output:
+            output = clean_output(result.output)
+
+            if output:
                 print()
-                print(result.output)
+                print(output)
 
         if result.status == "rejected":
             print()
@@ -276,4 +279,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception:
+        print()
+        print("FATAL ERROR in agentic_co_emergence.cli.run")
+        print("=" * 72)
+        traceback.print_exc()
+        raise SystemExit(1)
